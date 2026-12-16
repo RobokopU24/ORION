@@ -85,6 +85,8 @@ def test_cleanup_counts(loaded):
     assert metadata['sentence_filtered_edges_dropped_by_cleanup'] == 2
     assert metadata['sentences_pruned_by_cleanup'] == 2
     assert metadata['repaired_edges_added_by_cleanup'] == 2
+    assert metadata['num_source_lines'] == 9
+    assert metadata['source_edges'] == 8
     assert len(edges) == 8
 
 
@@ -108,7 +110,7 @@ def test_gene_regulation_is_regulates_and_pruned(loaded):
     assert edge['predicate'] == 'biolink:regulates'
     assert edge['tmkp_ids'] == ['tmkp:keep']
     assert edge['publications'] == ['PMID:10']
-    assert edge['sentences'] == 'supports|PMID:10'
+    assert edge['sentences'] == ['PMID:10: supports']
 
 
 def test_repaired_edges_are_added(loaded):

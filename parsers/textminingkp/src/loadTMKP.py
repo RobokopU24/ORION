@@ -48,8 +48,8 @@ TMKP_QUALIFIER_ATTRIBUTES = {
 
 # Cleanup of TMKP's text-mined edges. A typed-decision model (Jev) judged every supporting sentence of the treats,
 # chemical -> protein, protein -> protein and chemical -> disease contributes_to edges; the results are fixed lists
-# hosted on stars. The code, method and
-# validation are in https://github.com/cbizon/tmkp-cleanup; CLEANUP_VERSION is the tag that made these files.
+# hosted on stars. The code, method and validation are in https://github.com/cbizon/tmkp-cleanup; CLEANUP_VERSION is
+# the tag that made these files.
 CLEANUP_URL = 'https://stars.renci.org/var/translator/ingests/tmkp/'
 CLEANUP_VERSION = 'v2'
 # Treats edge ids none of whose sentences support the edge, one per line. TMKP edge ids aren't unique across
@@ -71,22 +71,18 @@ SENTENCE_FILTER_FAMILIES = {
 REGULATES = 'biolink:regulates'
 
 
+# The cleanup file name for a sentence-filtered family,
+# e.g. tmkp_gene_gene_repaired_edges.tsv.gz or tmkp_chem_gene_pruned_sentences.txt.gz
 def cleanup_file(family: str, kind: str) -> str:
-    """
-    The cleanup file name for a sentence-filtered family.
-
-    >>> cleanup_file('gene_gene', 'repaired')
-    'tmkp_gene_gene_repaired_edges.tsv.gz'
-    >>> cleanup_file('chem_gene', 'pruned_sentences')
-    'tmkp_chem_gene_pruned_sentences.txt.gz'
-    """
     return f'tmkp_{family}_{kind}_edges.tsv.gz' if kind == 'repaired' else f'tmkp_{family}_{kind}.txt.gz'
 
 
-def read_gzip_rows(path: str) -> list[list[str]]:
-    """Tab-separated rows of a gzipped text file."""
+# the tab-separated rows of a gzipped text file, one at a time
+def read_gzip_rows(path: str):
     with GzipFile(path, 'rb') as zf:
-        return [line.decode('utf-8').rstrip('\n').split('\t') for line in zf if line.strip()]
+        for line in zf:
+            if line.strip():
+                yield line.decode('utf-8').rstrip('\n').split('\t')
 
 
 ##############
@@ -98,7 +94,7 @@ def read_gzip_rows(path: str) -> list[list[str]]:
 ##############
 class TMKPLoader(SourceDataLoader):
 
-    source_id: str = "text-mining-provider-targeted"
+    source_id: str = "textminingkp"
     provenance_id: str = "infores:text-mining-provider-targeted"
     parsing_version = "1.4"
 
@@ -120,6 +116,12 @@ class TMKPLoader(SourceDataLoader):
 
         self.data_files = [self.edge_file_name] + self.cleanup_files
 
+        # filled in by load_cleanup() and parse_data()
+        self.counts = {}
+        self.treats_dropped_ids = frozenset()
+        self.filter_dropped = {}
+        self.filter_pruned = {}
+
     def get_latest_source_version(self) -> str:
         """
         gets the version of the data: TMKP's release date plus the cleanup version
@@ -137,8 +139,8 @@ class TMKPLoader(SourceDataLoader):
 
         data_puller = GetData()
         data_puller.pull_via_http(f"{self.textmine_data_url}{self.edge_file_name}", self.data_path)
-        for cleanup_file in self.cleanup_files:
-            data_puller.pull_via_http(f"{CLEANUP_URL}{cleanup_file}", self.data_path)
+        for cleanup_file_name in self.cleanup_files:
+            data_puller.pull_via_http(f"{CLEANUP_URL}{cleanup_file_name}", self.data_path)
         return True
 
     def load_cleanup(self) -> None:
@@ -186,12 +188,12 @@ class TMKPLoader(SourceDataLoader):
             with GzipFile(os.path.join(self.data_path, edge_file_name), 'rb') as zf:
                 for bytesline in zf:
                     line = bytesline.decode('utf-8').strip().split('\t')
-                    if self.parse_line(line):
+                    if not repaired:
+                        if self.test_mode and self.counts['num_source_lines'] >= 20000:
+                            break
                         self.counts['num_source_lines'] += 1
-                        if repaired:
-                            self.counts['repaired_edges_added_by_cleanup'] += 1
-                    if self.test_mode and self.counts['num_source_lines'] >= 20000:
-                        break
+                    if self.parse_line(line) and repaired:
+                        self.counts['repaired_edges_added_by_cleanup'] += 1
 
         return self.counts
 
@@ -204,7 +206,7 @@ class TMKPLoader(SourceDataLoader):
         subject_id = line[TMKPEDGE.SUBJECT.value]
         object_id = line[TMKPEDGE.OBJECT.value]
         predicate = line[TMKPEDGE.PREDICATE.value]
-        if not subject_id and object_id and predicate:
+        if not (subject_id and object_id and predicate):
             self.counts['unusable_source_lines'] += 1
             return False
 
@@ -245,15 +247,14 @@ class TMKPLoader(SourceDataLoader):
                     if nested_attribute["attribute_type_id"] == "biolink:publications":
                         paper = nested_attribute["value"]
                         sentence_papers.add(paper)
-                sentences.append(supporting_text)
-                sentences.append(paper)
+                sentences.append(f"{paper}: {supporting_text}")
         if excluded_sentences:
             tmkp_ids = [tmkp_id for tmkp_id in tmkp_ids if tmkp_id not in excluded_sentences]
             publications = sorted(sentence_papers)
 
         edge_props = {PUBLICATIONS: publications,
                       "tmkp_confidence_score": float(confidence_score),
-                      "sentences": "|".join(sentences),
+                      "sentences": sentences,
                       "tmkp_ids": tmkp_ids,
                       KNOWLEDGE_LEVEL: NOT_PROVIDED,
                       AGENT_TYPE: TEXT_MINING_AGENT}
