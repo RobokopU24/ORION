@@ -71,7 +71,7 @@ class IALoader(SourceDataLoader):
 
     source_id: str = 'IntAct'
     provenance_id: str = 'infores:intact'
-    parsing_version: str = '1.3'
+    parsing_version: str = '1.4'
 
     def __init__(self, test_mode: bool = False, source_data_dir: str = None):
         """
@@ -255,6 +255,9 @@ class IALoader(SourceDataLoader):
                         # increment the counter
                         skipped_record_counter += 1
 
+                # add the last experiment group to the running list
+                self.experiment_grp_list.extend(experiment_grp)
+
         # transform nodes and edges into kgx model lists
         self.get_node_list()
         self.get_edge_list()
@@ -373,7 +376,8 @@ class IALoader(SourceDataLoader):
                 # add the interacting node edges
                 subject_id = f"{grp_list[grp_idx]['u_a']}"
                 object_id = f"{grp_list[grp_idx]['u_b']}"
-                edge_props = {PUBLICATIONS: grp_list[grp_idx]['pub_id'],
+                pub_id = grp_list[grp_idx]['pub_id']
+                edge_props = {PUBLICATIONS: [pub_id] if pub_id else [],
                               "detection_method": detection_method,
                               KNOWLEDGE_LEVEL: NOT_PROVIDED,
                               AGENT_TYPE: NOT_PROVIDED}
