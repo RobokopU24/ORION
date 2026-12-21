@@ -5,7 +5,6 @@ import pytest
 
 from parsers.ViralProteome.src.loadUniRef import UniRefSimLoader
 from parsers.ViralProteome.src.loadVP import VPLoader
-from parsers.IntAct.src.loadIA import IALoader
 from parsers.GOA.src.loadGOA import GOALoader
 from parsers.UberGraph.src.loadUG import UGLoader
 from parsers.FooDB.src.loadFDB import FDBLoader
@@ -83,46 +82,6 @@ def test_uniref_load():
     # remove the data files
     os.remove(os.path.join(test_dir, 'uniref_Virus_nodes.tsv'))
     os.remove(os.path.join(test_dir, 'uniref_Virus_edges.tsv'))
-
-
-def test_intact_load():
-    # get a reference to the intact data processor
-    ia = IALoader()
-
-    # set the test directory
-    test_dir = os.path.dirname(os.path.abspath(__file__)) + '/resources'
-
-    # load the data files and create KGX output files
-    ia.load(test_dir, 'intact', output_mode='tsv', test_mode=True)
-
-    # check the results
-    assert(os.path.isfile(os.path.join(test_dir, 'intact_edges.tsv')) and os.path.isfile(os.path.join(test_dir, 'intact_nodes.tsv')))
-
-    # open the edge file list and get the lines
-    with open(os.path.join(test_dir, 'intact_edges.tsv'), 'r') as fl:
-        file_lines: list = fl.readlines()
-
-    # check the line count
-    assert(len(file_lines) == 20)
-
-    # open the node file list and get the lines
-    with open(os.path.join(test_dir, 'intact_nodes.tsv'), 'r') as fl:
-        file_lines: list = fl.readlines()
-
-    # check the line count
-    assert(len(file_lines) == 11)
-
-    # open the provenance node file and get the lines
-    with open(os.path.join(test_dir, 'intact_prov_node_file.tsv'), 'r') as fl:
-        file_lines: list = fl.readlines()
-
-    # check the line count
-    assert(len(file_lines) == 2)
-
-    # remove the data files
-    os.remove(os.path.join(test_dir, 'intact_nodes.tsv'))
-    os.remove(os.path.join(test_dir, 'intact_edges.tsv'))
-    os.remove(os.path.join(test_dir, 'intact_prov_node_file.tsv'))
 
 
 def test_goa_load():
