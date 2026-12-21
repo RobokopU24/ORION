@@ -71,7 +71,7 @@ class IALoader(SourceDataLoader):
 
     source_id: str = 'IntAct'
     provenance_id: str = 'infores:intact'
-    parsing_version: str = '1.4'
+    parsing_version: str = '1.5'
 
     def __init__(self, test_mode: bool = False, source_data_dir: str = None):
         """
@@ -210,9 +210,6 @@ class IALoader(SourceDataLoader):
                             # save the new experiment group name
                             cur_experiment_name = pub_id
 
-                        # define the experiment group mechanism
-                        grp: str = f'{pub_id}|{line[DataCols.ID_interactor_A.value]}|{line[DataCols.ID_interactor_B.value]}'  # |{interactor_id}
-
                         # get the uniprot A ids, alias and taxon
                         uniprot_a: str = f'{UNIPROTKB}:' + self.find_target_val(line[DataCols.ID_interactor_A.value], 'uniprotkb')
                         uniprot_alias_a: str = self.find_target_val(line[DataCols.Alias_interactor_A.value], 'uniprotkb', until='(')
@@ -224,6 +221,17 @@ class IALoader(SourceDataLoader):
                         uniprot_alias_b: str = self.find_target_val(line[DataCols.Alias_interactor_B.value], 'uniprotkb', until='(')
                         taxon_b: str = f'{NCBITAXON}:' + self.find_target_val(line[DataCols.Taxid_interactor_B.value], 'taxid', only_num=True, until='(')
                         taxon_alias_b: str = taxon_b
+
+                        # the interaction is symmetric, so order the pair by id to give both
+                        # orientations of a pair the same subject and object
+                        if uniprot_b < uniprot_a:
+                            uniprot_a, uniprot_b = uniprot_b, uniprot_a
+                            uniprot_alias_a, uniprot_alias_b = uniprot_alias_b, uniprot_alias_a
+                            taxon_a, taxon_b = taxon_b, taxon_a
+                            taxon_alias_a, taxon_alias_b = taxon_alias_b, taxon_alias_a
+
+                        # group the interactions by publication and the pair of ids written to the edge
+                        grp: str = f'{pub_id}|{uniprot_a}|{uniprot_b}'
 
                         # get the interaction detection method
                         detection_method: str = self.find_detection_method(line[DataCols.Interaction_detection_method.value])
@@ -358,8 +366,8 @@ class IALoader(SourceDataLoader):
                 if node_idx >= node_count:
                     break
 
-            # de-duplicate the list of dicts
-            grp_list = [dict(dict_tuple) for dict_tuple in {tuple(dict_in_list.items()) for dict_in_list in grp_list}]
+            # every member of the group has the same ids and publication, so one edge is written for the group
+            grp_list = grp_list[:1]
 
             # init the group index counter
             grp_idx: int = 0
@@ -367,7 +375,7 @@ class IALoader(SourceDataLoader):
             # now that we have a group create the edges
             # a gene to gene pair that has a "directly interacts with" relationship
             while grp_idx < len(grp_list):
-                detection_method: str = "|".join(detection_method_set)
+                detection_method: str = "|".join(sorted(detection_method_set))
 
                 # alert on missing publication id
                 if grp_list[grp_idx]['pub_id'] == '':
@@ -388,20 +396,6 @@ class IALoader(SourceDataLoader):
                                    edgeprops=edge_props)
                 self.final_edge_list.append(new_edge)
 
-                # for each type
-                for suffix in ['a', 'b']:
-                    # add the taxa edges
-                    subject_id = f"{grp_list[grp_idx]['u_' + suffix]}"
-                    object_id = f"{grp_list[grp_idx]['t_' + suffix]}"
-                    edge_props = {KNOWLEDGE_LEVEL: NOT_PROVIDED,
-                                  AGENT_TYPE: NOT_PROVIDED}
-                    new_edge = kgxedge(subject_id,
-                                       object_id,
-                                       predicate="RO:0002162",
-                                       primary_knowledge_source=self.provenance_id,
-                                       edgeprops=edge_props)
-                    self.final_edge_list.append(new_edge)
-
                 # goto the next pair
                 grp_idx += 1
 
@@ -411,6 +405,19 @@ class IALoader(SourceDataLoader):
 
             # save the next interaction name
             cur_interaction_name = sorted_interactions[node_idx]['grp']
+
+        # add one taxon edge for each distinct pair of protein and taxon
+        taxon_pairs = {(item['u_' + suffix], item['t_' + suffix])
+                       for item in self.experiment_grp_list for suffix in ['a', 'b']}
+        for protein_id, taxon_id in sorted(taxon_pairs):
+            edge_props = {KNOWLEDGE_LEVEL: NOT_PROVIDED,
+                          AGENT_TYPE: NOT_PROVIDED}
+            new_edge = kgxedge(protein_id,
+                               taxon_id,
+                               predicate="RO:0002162",
+                               primary_knowledge_source=self.provenance_id,
+                               edgeprops=edge_props)
+            self.final_edge_list.append(new_edge)
 
         self.logger.debug(f'Entry member edges created for {node_idx} node(s).')
 
