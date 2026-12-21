@@ -4,7 +4,7 @@ import re
 
 from io import TextIOWrapper
 from csv import reader
-from operator import itemgetter
+from collections import defaultdict
 from zipfile import ZipFile
 
 from orion.biolink_constants import *
@@ -86,9 +86,6 @@ class IALoader(SourceDataLoader):
         self.data_file: str = 'intact.zip'
         self.source_db: str = 'IntAct Molecular Interaction Database'
 
-        # storage for experiment groups to write to file.
-        self.experiment_grp_list: list = []
-
     def get_latest_source_version(self) -> str:
         """
         gets the version of the data
@@ -130,6 +127,12 @@ class IALoader(SourceDataLoader):
         record_counter: int = 0
         skipped_record_counter: int = 0
 
+        # the nodes by id, the detection methods reported for each publication and pair of proteins,
+        # and the distinct pairs of protein and taxon
+        nodes: dict = {}
+        detection_methods = defaultdict(set)
+        taxon_pairs: set = set()
+
         # open the zipped data file
         with ZipFile(infile_path) as zf:
             # open the taxon file indexes and the uniref data file
@@ -139,11 +142,6 @@ class IALoader(SourceDataLoader):
 
                 # init the interaction counter
                 interaction_counter: int = 0
-
-                # reset the experiment group tracker mechanisms
-                first = True
-                cur_experiment_name = ''
-                experiment_grp: list = []
 
                 # while there are lines in the csv file
                 for line in lines:
@@ -194,33 +192,15 @@ class IALoader(SourceDataLoader):
                         if pub_id == '':
                             self.logger.debug(f"No publication ID found. Source: {line[DataCols.ID_interactor_A.value]}, Object: {line[DataCols.ID_interactor_B.value]}")
 
-                        # prime the experiment group tracker if this is the first time in
-                        if first:
-                            cur_experiment_name = pub_id
-                            first = False
-
-                        # we changed to a new experiment
-                        if cur_experiment_name != pub_id:
-                            # add the experiment group to the running list
-                            self.experiment_grp_list.extend(experiment_grp)
-
-                            # clear out the experiment group list for the next one
-                            experiment_grp.clear()
-
-                            # save the new experiment group name
-                            cur_experiment_name = pub_id
-
                         # get the uniprot A ids, alias and taxon
                         uniprot_a: str = f'{UNIPROTKB}:' + self.find_target_val(line[DataCols.ID_interactor_A.value], 'uniprotkb')
                         uniprot_alias_a: str = self.find_target_val(line[DataCols.Alias_interactor_A.value], 'uniprotkb', until='(')
                         taxon_a: str = f'{NCBITAXON}:' + self.find_target_val(line[DataCols.Taxid_interactor_A.value], 'taxid', only_num=True, until='(')
-                        taxon_alias_a: str = taxon_a
 
                         # get the uniprot B ids, alias and taxon
                         uniprot_b: str = f'{UNIPROTKB}:' + self.find_target_val(line[DataCols.ID_interactor_B.value], 'uniprotkb')
                         uniprot_alias_b: str = self.find_target_val(line[DataCols.Alias_interactor_B.value], 'uniprotkb', until='(')
                         taxon_b: str = f'{NCBITAXON}:' + self.find_target_val(line[DataCols.Taxid_interactor_B.value], 'taxid', only_num=True, until='(')
-                        taxon_alias_b: str = taxon_b
 
                         # the interaction is symmetric, so order the pair by id to give both
                         # orientations of a pair the same subject and object
@@ -228,33 +208,21 @@ class IALoader(SourceDataLoader):
                             uniprot_a, uniprot_b = uniprot_b, uniprot_a
                             uniprot_alias_a, uniprot_alias_b = uniprot_alias_b, uniprot_alias_a
                             taxon_a, taxon_b = taxon_b, taxon_a
-                            taxon_alias_a, taxon_alias_b = taxon_alias_b, taxon_alias_a
-
-                        # group the interactions by publication and the pair of ids written to the edge
-                        grp: str = f'{pub_id}|{uniprot_a}|{uniprot_b}'
 
                         # get the interaction detection method
                         detection_method: str = self.find_detection_method(line[DataCols.Interaction_detection_method.value])
 
-                        # get the default categories
-                        default_taxon_category: str = 'biolink:OrganismTaxon|biolink:OntologyClass|biolink:NamedThing"'
-                        default_gene_category: str = ''  # 'biolink:Gene|biolink:GeneOrGeneProduct|biolink:MacromolecularMachine|biolink:GenomicEntity|biolink:MolecularEntity|biolink:BiologicalEntity|biolink:NamedThing'
+                        # keep the first name and taxon seen for each protein, and a node for each taxon
+                        for node_id, name, properties in ((uniprot_a, uniprot_alias_a, {TAXON: taxon_a}),
+                                                          (uniprot_b, uniprot_alias_b, {TAXON: taxon_b}),
+                                                          (taxon_a, taxon_a, None),
+                                                          (taxon_b, taxon_b, None)):
+                            if node_id not in nodes:
+                                nodes[node_id] = kgxnode(node_id, name=name, nodeprops=properties)
 
-                        # save the items we need in the experiment interaction
-                        interaction_line: dict = {'grp': grp, 'pub_id': pub_id, 'detection_method': detection_method,
-                                                  'u_a': uniprot_a, 'u_b': uniprot_b,
-                                                  'u_alias_a': uniprot_alias_a, 'u_alias_b': uniprot_alias_b,
-                                                  'u_category_a': default_gene_category, 'u_category_b': default_gene_category,
-                                                  'u_equivalent_identifiers_a': '', 'u_equivalent_identifiers_b': '',
-
-                                                  't_a': taxon_a, 't_b': taxon_b,
-                                                  't_alias_a': taxon_alias_a, 't_alias_b': taxon_alias_b,
-                                                  't_category_a': default_taxon_category, 't_category_b': default_taxon_category,
-                                                  't_equivalent_identifiers_a': '', 't_equivalent_identifiers_b': '',
-                                                  }
-
-                        # save the data to a list for batch processing
-                        experiment_grp.append(interaction_line)
+                        detection_methods[(pub_id, uniprot_a, uniprot_b)].add(detection_method)
+                        taxon_pairs.add((uniprot_a, taxon_a))
+                        taxon_pairs.add((uniprot_b, taxon_b))
 
                         # output a status indicator
                         if interaction_counter % 250000 == 0:
@@ -263,12 +231,31 @@ class IALoader(SourceDataLoader):
                         # increment the counter
                         skipped_record_counter += 1
 
-                # add the last experiment group to the running list
-                self.experiment_grp_list.extend(experiment_grp)
+        self.final_node_list.extend(nodes.values())
 
-        # transform nodes and edges into kgx model lists
-        self.get_node_list()
-        self.get_edge_list()
+        # write one interaction edge for each publication and pair of proteins
+        for (pub_id, subject_id, object_id), methods in sorted(detection_methods.items()):
+            edge_props = {PUBLICATIONS: [pub_id] if pub_id else [],
+                          "detection_method": "|".join(sorted(methods)),
+                          KNOWLEDGE_LEVEL: NOT_PROVIDED,
+                          AGENT_TYPE: NOT_PROVIDED}
+            new_edge = kgxedge(subject_id,
+                               object_id,
+                               predicate="RO:0002436",
+                               primary_knowledge_source=self.provenance_id,
+                               edgeprops=edge_props)
+            self.final_edge_list.append(new_edge)
+
+        # write one taxon edge for each distinct pair of protein and taxon
+        for protein_id, taxon_id in sorted(taxon_pairs):
+            edge_props = {KNOWLEDGE_LEVEL: NOT_PROVIDED,
+                          AGENT_TYPE: NOT_PROVIDED}
+            new_edge = kgxedge(protein_id,
+                               taxon_id,
+                               predicate="RO:0002162",
+                               primary_knowledge_source=self.provenance_id,
+                               edgeprops=edge_props)
+            self.final_edge_list.append(new_edge)
 
         self.logger.debug(f'Processing completed. {interaction_counter} total interactions processed.')
 
@@ -280,146 +267,6 @@ class IALoader(SourceDataLoader):
 
         # return to the caller
         return load_metadata
-
-    def get_node_list(self):
-        """
-        writes out the data collected from the IntAct file to KGX node and edge files
-
-        :return:
-        """
-
-        self.logger.debug('get_node_list() start.')
-
-        # loop through the group and extract out the node list
-        for item in self.experiment_grp_list:
-            # for the 2 node types
-            for prefix in ['u_', 't_']:
-                # for interactors A and B
-                for suffix in ['a', 'b']:
-                    # if this is a uniprot gene get the taxon number node property
-                    if prefix == 'u_':
-                        properties = {TAXON: item['t_' + suffix]}
-                    # else a taxon doesnt get a taxon property
-                    else:
-                        properties = None
-
-                    new_node = kgxnode(item[prefix + suffix],
-                                       name=item[prefix + 'alias_' + suffix],
-                                       nodeprops=properties)
-                    self.final_node_list.append(new_node)
-
-        self.logger.debug("get_node_list() end.")
-
-    def get_edge_list(self):
-        """
-        gets edges for the experiment group list passed
-
-        :return: nothing
-        """
-
-        self.logger.debug(f'Creating edges for {len(self.experiment_grp_list)} experiment groups.')
-
-        # init interaction group detection
-        cur_interaction_name: str = ''
-        first: bool = True
-        node_idx: int = 0
-
-        # sort the list of interactions in the experiment group
-        sorted_interactions = sorted(self.experiment_grp_list, key=itemgetter('grp'))
-
-        # get the number of records in this sorted experiment group
-        node_count = len(sorted_interactions)
-
-        # iterate through node groups and create the edge records.
-        while node_idx < node_count:
-            # logger.debug(f'Working index: {node_idx}.')
-
-            # if its the first time in prime the pump
-            if first:
-                # save the interaction name
-                cur_interaction_name = sorted_interactions[node_idx]['grp']
-
-                # reset the first record flag
-                first = False
-
-            # init the list that will contain the group of similar interactions
-            grp_list: list = []
-
-            # init the set of distinct detection methods
-            detection_method_set: set = set()
-
-            # for each entry member in the group
-            while sorted_interactions[node_idx]['grp'] == cur_interaction_name:
-                # add the dict to the group
-                grp_list.append(sorted_interactions[node_idx])
-
-                # add it to the list of the interaction methods
-                detection_method_set.add(sorted_interactions[node_idx]['detection_method'])
-
-                # now that we have it clear it out so de-duplication works
-                sorted_interactions[node_idx]['detection_method'] = ''
-
-                # increment the node counter pairing
-                node_idx += 1
-
-                # insure we dont overrun the list
-                if node_idx >= node_count:
-                    break
-
-            # every member of the group has the same ids and publication, so one edge is written for the group
-            grp_list = grp_list[:1]
-
-            # init the group index counter
-            grp_idx: int = 0
-
-            # now that we have a group create the edges
-            # a gene to gene pair that has a "directly interacts with" relationship
-            while grp_idx < len(grp_list):
-                detection_method: str = "|".join(sorted(detection_method_set))
-
-                # alert on missing publication id
-                if grp_list[grp_idx]['pub_id'] == '':
-                    self.logger.debug(f"Publication ID missing for edge. Source: {grp_list[grp_idx]['u_a']}, Object: {grp_list[grp_idx]['u_b']}")
-
-                # add the interacting node edges
-                subject_id = f"{grp_list[grp_idx]['u_a']}"
-                object_id = f"{grp_list[grp_idx]['u_b']}"
-                pub_id = grp_list[grp_idx]['pub_id']
-                edge_props = {PUBLICATIONS: [pub_id] if pub_id else [],
-                              "detection_method": detection_method,
-                              KNOWLEDGE_LEVEL: NOT_PROVIDED,
-                              AGENT_TYPE: NOT_PROVIDED}
-                new_edge = kgxedge(subject_id,
-                                   object_id,
-                                   predicate="RO:0002436",
-                                   primary_knowledge_source=self.provenance_id,
-                                   edgeprops=edge_props)
-                self.final_edge_list.append(new_edge)
-
-                # goto the next pair
-                grp_idx += 1
-
-            # insure we dont overrun the list
-            if node_idx >= node_count:
-                break
-
-            # save the next interaction name
-            cur_interaction_name = sorted_interactions[node_idx]['grp']
-
-        # add one taxon edge for each distinct pair of protein and taxon
-        taxon_pairs = {(item['u_' + suffix], item['t_' + suffix])
-                       for item in self.experiment_grp_list for suffix in ['a', 'b']}
-        for protein_id, taxon_id in sorted(taxon_pairs):
-            edge_props = {KNOWLEDGE_LEVEL: NOT_PROVIDED,
-                          AGENT_TYPE: NOT_PROVIDED}
-            new_edge = kgxedge(protein_id,
-                               taxon_id,
-                               predicate="RO:0002162",
-                               primary_knowledge_source=self.provenance_id,
-                               edgeprops=edge_props)
-            self.final_edge_list.append(new_edge)
-
-        self.logger.debug(f'Entry member edges created for {node_idx} node(s).')
 
     @staticmethod
     def find_detection_method(element: str, until: str = '"') -> str:
