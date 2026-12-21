@@ -4,7 +4,8 @@ import re
 
 from io import TextIOWrapper
 from csv import reader
-from operator import itemgetter
+from collections import defaultdict
+from itertools import takewhile
 from zipfile import ZipFile
 
 from orion.biolink_constants import *
@@ -14,7 +15,6 @@ from orion.prefixes import NCBITAXON, UNIPROTKB
 from orion.kgxmodel import kgxnode, kgxedge
 
 
-# data column enumerators
 class DataCols(enum.IntEnum):
     ID_interactor_A = 0
     ID_interactor_B = 1
@@ -61,17 +61,17 @@ class DataCols(enum.IntEnum):
 
 
 ##############
-# Class: IntAct virus interaction loader
+# Class: IntAct interaction loader
 #
 # By: Phil Owen
 # Date: 6/12/2020
-# Desc: Class that loads the Intact Virus interaction data and creates KGX files for importing into a Neo4j graph.
+# Desc: Class that loads the Intact interaction data.
 ##############
 class IALoader(SourceDataLoader):
 
     source_id: str = 'IntAct'
     provenance_id: str = 'infores:intact'
-    parsing_version: str = '1.3'
+    parsing_version: str = '1.5'
 
     def __init__(self, test_mode: bool = False, source_data_dir: str = None):
         """
@@ -86,22 +86,14 @@ class IALoader(SourceDataLoader):
         self.data_file: str = 'intact.zip'
         self.source_db: str = 'IntAct Molecular Interaction Database'
 
-        # storage for experiment groups to write to file.
-        self.experiment_grp_list: list = []
-
     def get_latest_source_version(self) -> str:
         """
         gets the version of the data
 
         :return:
         """
-        # get the util object
         gd = GetData()
-
-        # get the file date
         ret_val: str = gd.get_ftp_file_date(self.ftp_site, self.ftp_dir, self.data_file)
-
-        # return to the caller
         return ret_val
 
     def get_data(self) -> int:
@@ -109,7 +101,6 @@ class IALoader(SourceDataLoader):
         Gets the intact data.
 
         """
-        # get a reference to the data gathering class
         gd: GetData = GetData()
         file_count: int = gd.pull_via_ftp(self.ftp_site, self.ftp_dir, [self.data_file],
                                           self.data_path)
@@ -117,322 +108,132 @@ class IALoader(SourceDataLoader):
 
     def parse_data(self) -> dict:
         """
-        Parses the data file for graph nodes/edges and writes them out the KGX tsv files.
+        Parses the data file for graph nodes/edges.
 
-        :param data_file_path: the path to the IntAct zip file
-        :param data_file_name: the name of the intact zip file
-        :return: the parsed meta data results
+        :return: metadata about the parsing
         """
-        # get the path to the data file
         infile_path = os.path.join(self.data_path, self.data_file)
 
-        # init the record counters
         record_counter: int = 0
         skipped_record_counter: int = 0
 
-        # open the zipped data file
+        # the nodes by id, the detection methods reported for each publication and pair of proteins,
+        # and the distinct pairs of protein and taxon
+        nodes: dict = {}
+        detection_methods = defaultdict(set)
+        taxon_pairs: set = set()
+
         with ZipFile(infile_path) as zf:
-            # open the taxon file indexes and the uniref data file
             with zf.open('intact.txt', 'r') as fp:
-                # create a csv parser
                 lines = reader(TextIOWrapper(fp, "utf-8"), delimiter='\t')
 
-                # init the interaction counter
-                interaction_counter: int = 0
-
-                # reset the experiment group tracker mechanisms
-                first = True
-                cur_experiment_name = ''
-                experiment_grp: list = []
-
-                # while there are lines in the csv file
                 for line in lines:
-                    # did we get something usable back
+                    # use the interactions where both interactors have a uniprotkb id
                     if line[DataCols.ID_interactor_A.value].startswith('u') and \
                             line[DataCols.ID_interactor_B.value].startswith('u'):
 
-                        # increment the counter
                         record_counter += 1
 
-                        # increment the interaction counter
-                        interaction_counter += 1
-
-                        # init the publication id
-                        pub_id: str = ''
-
-                        # is there a pubmed id
-                        if line[DataCols.Publication_Identifier.value].find('pubmed') >= 0:
-                            # get the publication identifier
-                            pub_id = self.find_target_val(line[DataCols.Publication_Identifier.value], 'pubmed', only_num=True)
-
-                            # did we get a pubmed id
-                            if not pub_id == '':
-                                # convert it into a curie
-                                pub_id = 'PMID:' + pub_id
-
-                        # is there an IMEX id
-                        if pub_id == '' and line[DataCols.Publication_Identifier.value].find('imex') >= 0:
-                            # get the imex id
-                            pub_id = self.find_target_val(line[DataCols.Publication_Identifier.value], 'imex', trim_hyphen=False)
-
-                            # did we get a imex id
-                            if not pub_id == '':
-                                # imex ids come back in the form IM-####. convert it into a curie
-                                pub_id = pub_id.replace('-', ':')
-
-                        # is there a doi id
-                        if pub_id == '' and line[DataCols.Publication_Identifier.value].find('doi') >= 0:
-                            # try to find the doi curie
-                            pub_id = self.find_target_val(line[DataCols.Publication_Identifier.value], 'doi', regex=r'^10\.\d{4,9}/[-._;()/:a-zA-Z0-9]+$', trim_hyphen=False)
-
-                            # did we get a doi id
-                            if not pub_id == '':
-                                # convert it to a curie
-                                pub_id = 'DOI:' + pub_id
-
-                        # alert the user if no pub id found
+                        pub_id: str = self.get_publication_id(line[DataCols.Publication_Identifier.value])
                         if pub_id == '':
                             self.logger.debug(f"No publication ID found. Source: {line[DataCols.ID_interactor_A.value]}, Object: {line[DataCols.ID_interactor_B.value]}")
 
-                        # prime the experiment group tracker if this is the first time in
-                        if first:
-                            cur_experiment_name = pub_id
-                            first = False
-
-                        # we changed to a new experiment
-                        if cur_experiment_name != pub_id:
-                            # add the experiment group to the running list
-                            self.experiment_grp_list.extend(experiment_grp)
-
-                            # clear out the experiment group list for the next one
-                            experiment_grp.clear()
-
-                            # save the new experiment group name
-                            cur_experiment_name = pub_id
-
-                        # define the experiment group mechanism
-                        grp: str = f'{pub_id}|{line[DataCols.ID_interactor_A.value]}|{line[DataCols.ID_interactor_B.value]}'  # |{interactor_id}
-
-                        # get the uniprot A ids, alias and taxon
                         uniprot_a: str = f'{UNIPROTKB}:' + self.find_target_val(line[DataCols.ID_interactor_A.value], 'uniprotkb')
-                        uniprot_alias_a: str = self.find_target_val(line[DataCols.Alias_interactor_A.value], 'uniprotkb', until='(')
+                        uniprot_alias_a: str = self.find_target_val(line[DataCols.Alias_interactor_A.value], 'uniprotkb', until='(', trim_hyphen=False)
                         taxon_a: str = f'{NCBITAXON}:' + self.find_target_val(line[DataCols.Taxid_interactor_A.value], 'taxid', only_num=True, until='(')
-                        taxon_alias_a: str = taxon_a
 
-                        # get the uniprot B ids, alias and taxon
                         uniprot_b: str = f'{UNIPROTKB}:' + self.find_target_val(line[DataCols.ID_interactor_B.value], 'uniprotkb')
-                        uniprot_alias_b: str = self.find_target_val(line[DataCols.Alias_interactor_B.value], 'uniprotkb', until='(')
+                        uniprot_alias_b: str = self.find_target_val(line[DataCols.Alias_interactor_B.value], 'uniprotkb', until='(', trim_hyphen=False)
                         taxon_b: str = f'{NCBITAXON}:' + self.find_target_val(line[DataCols.Taxid_interactor_B.value], 'taxid', only_num=True, until='(')
-                        taxon_alias_b: str = taxon_b
 
-                        # get the interaction detection method
+                        # the interaction is symmetric, so order the pair by id to give both
+                        # orientations of a pair the same subject and object
+                        if uniprot_b < uniprot_a:
+                            uniprot_a, uniprot_b = uniprot_b, uniprot_a
+                            uniprot_alias_a, uniprot_alias_b = uniprot_alias_b, uniprot_alias_a
+                            taxon_a, taxon_b = taxon_b, taxon_a
+
                         detection_method: str = self.find_detection_method(line[DataCols.Interaction_detection_method.value])
 
-                        # get the default categories
-                        default_taxon_category: str = 'biolink:OrganismTaxon|biolink:OntologyClass|biolink:NamedThing"'
-                        default_gene_category: str = ''  # 'biolink:Gene|biolink:GeneOrGeneProduct|biolink:MacromolecularMachine|biolink:GenomicEntity|biolink:MolecularEntity|biolink:BiologicalEntity|biolink:NamedThing'
+                        # keep the first name and taxon seen for each protein, and a node for each taxon
+                        for node_id, name, properties in ((uniprot_a, uniprot_alias_a, {TAXON: taxon_a}),
+                                                          (uniprot_b, uniprot_alias_b, {TAXON: taxon_b}),
+                                                          (taxon_a, taxon_a, None),
+                                                          (taxon_b, taxon_b, None)):
+                            if node_id not in nodes:
+                                nodes[node_id] = kgxnode(node_id, name=name, nodeprops=properties)
 
-                        # save the items we need in the experiment interaction
-                        interaction_line: dict = {'grp': grp, 'pub_id': pub_id, 'detection_method': detection_method,
-                                                  'u_a': uniprot_a, 'u_b': uniprot_b,
-                                                  'u_alias_a': uniprot_alias_a, 'u_alias_b': uniprot_alias_b,
-                                                  'u_category_a': default_gene_category, 'u_category_b': default_gene_category,
-                                                  'u_equivalent_identifiers_a': '', 'u_equivalent_identifiers_b': '',
+                        detection_methods[(pub_id, uniprot_a, uniprot_b)].add(detection_method)
+                        taxon_pairs.add((uniprot_a, taxon_a))
+                        taxon_pairs.add((uniprot_b, taxon_b))
 
-                                                  't_a': taxon_a, 't_b': taxon_b,
-                                                  't_alias_a': taxon_alias_a, 't_alias_b': taxon_alias_b,
-                                                  't_category_a': default_taxon_category, 't_category_b': default_taxon_category,
-                                                  't_equivalent_identifiers_a': '', 't_equivalent_identifiers_b': '',
-                                                  }
-
-                        # save the data to a list for batch processing
-                        experiment_grp.append(interaction_line)
-
-                        # output a status indicator
-                        if interaction_counter % 250000 == 0:
-                            self.logger.debug(f'Completed {interaction_counter} interactions.')
+                        if record_counter % 250000 == 0:
+                            self.logger.debug(f'Completed {record_counter} interactions.')
                     else:
-                        # increment the counter
                         skipped_record_counter += 1
 
-        # transform nodes and edges into kgx model lists
-        self.get_node_list()
-        self.get_edge_list()
+        self.final_node_list.extend(nodes.values())
 
-        self.logger.debug(f'Processing completed. {interaction_counter} total interactions processed.')
+        # write one interaction edge for each publication and pair of proteins
+        for (pub_id, subject_id, object_id), methods in sorted(detection_methods.items()):
+            edge_props = {PUBLICATIONS: [pub_id] if pub_id else [],
+                          "detection_method": "|".join(sorted(methods)),
+                          KNOWLEDGE_LEVEL: KNOWLEDGE_ASSERTION,
+                          AGENT_TYPE: MANUAL_AGENT}
+            new_edge = kgxedge(subject_id,
+                               object_id,
+                               predicate="RO:0002436",
+                               primary_knowledge_source=self.provenance_id,
+                               edgeprops=edge_props)
+            self.final_edge_list.append(new_edge)
 
-        # load up the metadata
+        # write one taxon edge for each distinct pair of protein and taxon
+        for protein_id, taxon_id in sorted(taxon_pairs):
+            edge_props = {KNOWLEDGE_LEVEL: KNOWLEDGE_ASSERTION,
+                          AGENT_TYPE: MANUAL_AGENT}
+            new_edge = kgxedge(protein_id,
+                               taxon_id,
+                               predicate="RO:0002162",
+                               primary_knowledge_source=self.provenance_id,
+                               edgeprops=edge_props)
+            self.final_edge_list.append(new_edge)
+
+        self.logger.debug(f'Processing completed. {record_counter} total interactions processed.')
+
         load_metadata: dict = {
             'num_source_lines': record_counter,
             'unusable_source_lines': skipped_record_counter
         }
-
-        # return to the caller
         return load_metadata
 
-    def get_node_list(self):
+    def get_publication_id(self, publications: str) -> str:
         """
-        writes out the data collected from the IntAct file to KGX node and edge files
+        Gets a publication curie from the publication identifiers of an interaction. A numeric
+        pubmed id is used first, then an imex id, then a doi.
 
-        :return:
+        :param publications: the publication identifiers, separated by '|'
+        :return: the publication curie or an empty string
         """
+        pubmed_id = self.find_target_val(publications, 'pubmed', only_num=True)
+        if pubmed_id:
+            return 'PMID:' + pubmed_id
 
-        self.logger.debug('get_node_list() start.')
+        # imex ids are in the form IM-####
+        imex_id = self.find_target_val(publications, 'imex', trim_hyphen=False)
+        if imex_id:
+            return imex_id.replace('-', ':')
 
-        # loop through the group and extract out the node list
-        for item in self.experiment_grp_list:
-            # for the 2 node types
-            for prefix in ['u_', 't_']:
-                # for interactors A and B
-                for suffix in ['a', 'b']:
-                    # if this is a uniprot gene get the taxon number node property
-                    if prefix == 'u_':
-                        properties = {TAXON: item['t_' + suffix]}
-                    # else a taxon doesnt get a taxon property
-                    else:
-                        properties = None
+        doi = self.find_target_val(publications, 'doi', regex=r'^10\.\d{4,9}/[-._;()/:a-zA-Z0-9]+$', trim_hyphen=False)
+        if doi:
+            return 'DOI:' + doi
 
-                    new_node = kgxnode(item[prefix + suffix],
-                                       name=item[prefix + 'alias_' + suffix],
-                                       nodeprops=properties)
-                    self.final_node_list.append(new_node)
-
-        self.logger.debug("get_node_list() end.")
-
-    def get_edge_list(self):
-        """
-        gets edges for the experiment group list passed
-
-        :return: nothing
-        """
-
-        self.logger.debug(f'Creating edges for {len(self.experiment_grp_list)} experiment groups.')
-
-        # init interaction group detection
-        cur_interaction_name: str = ''
-        first: bool = True
-        node_idx: int = 0
-
-        # sort the list of interactions in the experiment group
-        sorted_interactions = sorted(self.experiment_grp_list, key=itemgetter('grp'))
-
-        # get the number of records in this sorted experiment group
-        node_count = len(sorted_interactions)
-
-        # iterate through node groups and create the edge records.
-        while node_idx < node_count:
-            # logger.debug(f'Working index: {node_idx}.')
-
-            # if its the first time in prime the pump
-            if first:
-                # save the interaction name
-                cur_interaction_name = sorted_interactions[node_idx]['grp']
-
-                # reset the first record flag
-                first = False
-
-            # init the list that will contain the group of similar interactions
-            grp_list: list = []
-
-            # init the set of distinct detection methods
-            detection_method_set: set = set()
-
-            # for each entry member in the group
-            while sorted_interactions[node_idx]['grp'] == cur_interaction_name:
-                # add the dict to the group
-                grp_list.append(sorted_interactions[node_idx])
-
-                # add it to the list of the interaction methods
-                detection_method_set.add(sorted_interactions[node_idx]['detection_method'])
-
-                # now that we have it clear it out so de-duplication works
-                sorted_interactions[node_idx]['detection_method'] = ''
-
-                # increment the node counter pairing
-                node_idx += 1
-
-                # insure we dont overrun the list
-                if node_idx >= node_count:
-                    break
-
-            # de-duplicate the list of dicts
-            grp_list = [dict(dict_tuple) for dict_tuple in {tuple(dict_in_list.items()) for dict_in_list in grp_list}]
-
-            # init the group index counter
-            grp_idx: int = 0
-
-            # now that we have a group create the edges
-            # a gene to gene pair that has a "directly interacts with" relationship
-            while grp_idx < len(grp_list):
-                detection_method: str = "|".join(detection_method_set)
-
-                # alert on missing publication id
-                if grp_list[grp_idx]['pub_id'] == '':
-                    self.logger.debug(f"Publication ID missing for edge. Source: {grp_list[grp_idx]['u_a']}, Object: {grp_list[grp_idx]['u_b']}")
-
-                # add the interacting node edges
-                subject_id = f"{grp_list[grp_idx]['u_a']}"
-                object_id = f"{grp_list[grp_idx]['u_b']}"
-                edge_props = {PUBLICATIONS: grp_list[grp_idx]['pub_id'],
-                              "detection_method": detection_method,
-                              KNOWLEDGE_LEVEL: NOT_PROVIDED,
-                              AGENT_TYPE: NOT_PROVIDED}
-                new_edge = kgxedge(subject_id,
-                                   object_id,
-                                   predicate="RO:0002436",
-                                   primary_knowledge_source=self.provenance_id,
-                                   edgeprops=edge_props)
-                self.final_edge_list.append(new_edge)
-
-                # for each type
-                for suffix in ['a', 'b']:
-                    # add the taxa edges
-                    subject_id = f"{grp_list[grp_idx]['u_' + suffix]}"
-                    object_id = f"{grp_list[grp_idx]['t_' + suffix]}"
-                    edge_props = {KNOWLEDGE_LEVEL: NOT_PROVIDED,
-                                  AGENT_TYPE: NOT_PROVIDED}
-                    new_edge = kgxedge(subject_id,
-                                       object_id,
-                                       predicate="RO:0002162",
-                                       primary_knowledge_source=self.provenance_id,
-                                       edgeprops=edge_props)
-                    self.final_edge_list.append(new_edge)
-
-                # goto the next pair
-                grp_idx += 1
-
-            # insure we dont overrun the list
-            if node_idx >= node_count:
-                break
-
-            # save the next interaction name
-            cur_interaction_name = sorted_interactions[node_idx]['grp']
-
-        self.logger.debug(f'Entry member edges created for {node_idx} node(s).')
+        return ''
 
     @staticmethod
-    def find_detection_method(element: str, until: str = '"') -> str:
-        # init the return value
-        ret_val: str = ''
+    def find_detection_method(element: str) -> str:
+        # the method id is quoted, as in psi-mi:"MI:0018"(two hybrid)
+        return element.split(':"')[1].partition('"')[0]
 
-        # split the element into an array
-        vals: list = element.split(':"')
-
-        # get the pubmed id (aka experiment id)
-        found_val: str = vals[1]
-
-        # only return the initial number portion of the value
-        for c in found_val:
-            # is it the end character
-            if c != until:
-                ret_val += c
-            # else do not continue if the end character is found
-            else:
-                break
-
-        return ret_val
-
-    # @staticmethod
     def find_target_val(self, element: str, target: str, only_num: bool = False, until: str = '', regex: str = '', trim_hyphen=True) -> str:
         """
         This method gets the value in an element that has IDs separated by '|' and the name/value
@@ -441,72 +242,35 @@ class IALoader(SourceDataLoader):
         :param element: The value to parse
         :param target: the name of the value we want to return
         :param only_num: flag to indicate to return the initial number portion of the value
-        :param until: save everything in the value until the character is found
+        :param until: save everything in the value until the character is found, a quoted value
+                      is returned whole instead
         :param regex: use this regular expression to validate the value
-        :param trim_hyphen: do not split the return on a hyphen
+        :param trim_hyphen: split the return on a hyphen and keep the first part
         :return: the found value or an empty string
         """
+        # find the first value with the target name
+        val = next((val for val in element.split('|') if val.startswith(target)), None)
+        if val is None:
+            return ''
 
-        # init the return value
-        ret_val: str = ''
+        found_val: str = val.partition(':')[2]
 
-        # split the element into an array
-        vals: list = element.split('|')
+        if only_num:
+            ret_val = ''.join(takewhile(str.isnumeric, found_val))
+        elif regex:
+            # validate the value without the quotes
+            found_val = found_val.replace('"', '')
+            if re.match(regex, found_val):
+                ret_val = found_val
+            else:
+                self.logger.error(f'regex failure: value: {val}')
+                ret_val = ''
+        elif found_val.startswith('"'):
+            # a value holding special characters is quoted, as in uniprotkb:"E(spl)m8-HLH"(gene name)
+            ret_val = found_val[1:].partition('"')[0]
+        elif until:
+            ret_val = found_val.partition(until)[0]
+        else:
+            ret_val = found_val
 
-        # find the target column
-        for val in vals:
-            # did we find the target value
-            if val.startswith(target):
-                # get the value (aka experiment id)
-                found_val: str = val.split(':')[1]
-
-                # are we looking for integers only
-                if only_num is True:
-                    # only return the initial number portion of the value
-                    for c in found_val:
-                        # is it numeric
-                        if c.isnumeric():
-                            ret_val += c
-                        # else do not continue if non-numeric is found
-                        else:
-                            break
-                            # use a regex if passed in
-                elif regex != '':
-                    # grab everything after the prefix
-                    found_val = val[val.find(':') + 1:]
-
-                    # remove any invalid characters
-                    found_val = found_val.replace('"', '')
-
-                    # try to get a match
-                    match = re.match(regex, found_val)
-
-                    # if a match was found
-                    if match:
-                        ret_val = match.string
-                    else:
-                        self.logger.error(f'regex failure: value: {val}')
-                # keep all characters until the stop value is hit
-                elif until != '':
-                    # only return the initial number portion of the value
-                    for c in found_val:
-                        # is it the character indicating end of capture
-                        if c != until:
-                            ret_val += c
-                        # else do not continue if end character is found
-                        else:
-                            break
-                # return it all
-                else:
-                    ret_val = found_val
-
-                # no need to continue as it was found
-                break
-
-        # are we to retain the hyphen or not
-        if trim_hyphen:
-            # split the string on the hyphen and take the first value
-            ret_val = ret_val.split('-')[0]
-
-        # return the value to the caller
-        return ret_val
+        return ret_val.split('-')[0] if trim_hyphen else ret_val
