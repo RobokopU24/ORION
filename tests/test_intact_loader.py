@@ -1,6 +1,6 @@
 """Tests for the IntAct loader.
 
-tests/resources/intact.zip holds the header and 22 verbatim lines of intact.txt from the
+tests/resources/intact.zip holds the header and 23 verbatim lines of intact.txt from the
 2026-10-24 IntAct release. Their line numbers in that file are:
 
   2       uniprot pair with a numeric pubmed id
@@ -12,6 +12,7 @@ tests/resources/intact.zip holds the header and 22 verbatim lines of intact.txt 
   99      PRO chain id (Q14118-PRO_0000021066)
   171     interactor A has no uniprotkb alias
   208     chebi interactor (skipped)
+  461     interactor B has a quoted alias ("E(spl)m8-HLH")
   701     interactors from two different taxa
   2382    interactor B is '-' (skipped)
   2593    intact | intact (skipped)
@@ -69,7 +70,7 @@ def single_interaction_edge(edges, subject, obj):
 
 def test_intact_counts_usable_and_skipped_lines(intact_output):
     metadata, _, _ = intact_output
-    assert metadata['num_source_lines'] == 16
+    assert metadata['num_source_lines'] == 17
     # the six skipped interactions and the header line
     assert metadata['unusable_source_lines'] == 7
 
@@ -91,6 +92,8 @@ def test_intact_only_writes_uniprot_and_taxon_nodes(intact_output):
     assert nodes['UniProtKB:P49418']['name'] == 'AMPH'
     # a hyphen in a name is kept
     assert nodes['UniProtKB:P34709']['name'] == 'tra-2'
+    # a quoted name is kept whole, without the quotes
+    assert nodes['UniProtKB:P13098']['name'] == 'E(spl)m8-HLH'
     # an interactor without a uniprotkb alias has an empty name
     assert nodes['UniProtKB:Q12771']['name'] == ''
 

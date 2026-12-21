@@ -242,7 +242,8 @@ class IALoader(SourceDataLoader):
         :param element: The value to parse
         :param target: the name of the value we want to return
         :param only_num: flag to indicate to return the initial number portion of the value
-        :param until: save everything in the value until the character is found
+        :param until: save everything in the value until the character is found, a quoted value
+                      is returned whole instead
         :param regex: use this regular expression to validate the value
         :param trim_hyphen: split the return on a hyphen and keep the first part
         :return: the found value or an empty string
@@ -252,18 +253,21 @@ class IALoader(SourceDataLoader):
         if val is None:
             return ''
 
-        found_val: str = val.split(':')[1]
+        found_val: str = val.partition(':')[2]
 
         if only_num:
             ret_val = ''.join(takewhile(str.isnumeric, found_val))
         elif regex:
-            # validate everything after the name, without the quotes
-            found_val = val.partition(':')[2].replace('"', '')
+            # validate the value without the quotes
+            found_val = found_val.replace('"', '')
             if re.match(regex, found_val):
                 ret_val = found_val
             else:
                 self.logger.error(f'regex failure: value: {val}')
                 ret_val = ''
+        elif found_val.startswith('"'):
+            # a value holding special characters is quoted, as in uniprotkb:"E(spl)m8-HLH"(gene name)
+            ret_val = found_val[1:].partition('"')[0]
         elif until:
             ret_val = found_val.partition(until)[0]
         else:
