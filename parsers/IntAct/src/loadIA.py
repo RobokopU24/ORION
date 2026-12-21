@@ -15,7 +15,6 @@ from orion.prefixes import NCBITAXON, UNIPROTKB
 from orion.kgxmodel import kgxnode, kgxedge
 
 
-# data column enumerators
 class DataCols(enum.IntEnum):
     ID_interactor_A = 0
     ID_interactor_B = 1
@@ -62,11 +61,11 @@ class DataCols(enum.IntEnum):
 
 
 ##############
-# Class: IntAct virus interaction loader
+# Class: IntAct interaction loader
 #
 # By: Phil Owen
 # Date: 6/12/2020
-# Desc: Class that loads the Intact Virus interaction data and creates KGX files for importing into a Neo4j graph.
+# Desc: Class that loads the Intact interaction data.
 ##############
 class IALoader(SourceDataLoader):
 
@@ -93,13 +92,8 @@ class IALoader(SourceDataLoader):
 
         :return:
         """
-        # get the util object
         gd = GetData()
-
-        # get the file date
         ret_val: str = gd.get_ftp_file_date(self.ftp_site, self.ftp_dir, self.data_file)
-
-        # return to the caller
         return ret_val
 
     def get_data(self) -> int:
@@ -107,7 +101,6 @@ class IALoader(SourceDataLoader):
         Gets the intact data.
 
         """
-        # get a reference to the data gathering class
         gd: GetData = GetData()
         file_count: int = gd.pull_via_ftp(self.ftp_site, self.ftp_dir, [self.data_file],
                                           self.data_path)
@@ -115,16 +108,12 @@ class IALoader(SourceDataLoader):
 
     def parse_data(self) -> dict:
         """
-        Parses the data file for graph nodes/edges and writes them out the KGX tsv files.
+        Parses the data file for graph nodes/edges.
 
-        :param data_file_path: the path to the IntAct zip file
-        :param data_file_name: the name of the intact zip file
-        :return: the parsed meta data results
+        :return: metadata about the parsing
         """
-        # get the path to the data file
         infile_path = os.path.join(self.data_path, self.data_file)
 
-        # init the record counters
         record_counter: int = 0
         skipped_record_counter: int = 0
 
@@ -134,35 +123,25 @@ class IALoader(SourceDataLoader):
         detection_methods = defaultdict(set)
         taxon_pairs: set = set()
 
-        # open the zipped data file
         with ZipFile(infile_path) as zf:
-            # open the taxon file indexes and the uniref data file
             with zf.open('intact.txt', 'r') as fp:
-                # create a csv parser
                 lines = reader(TextIOWrapper(fp, "utf-8"), delimiter='\t')
 
-                # while there are lines in the csv file
                 for line in lines:
-                    # did we get something usable back
+                    # use the interactions where both interactors have a uniprotkb id
                     if line[DataCols.ID_interactor_A.value].startswith('u') and \
                             line[DataCols.ID_interactor_B.value].startswith('u'):
 
-                        # increment the counter
                         record_counter += 1
 
-                        # get the publication id
                         pub_id: str = self.get_publication_id(line[DataCols.Publication_Identifier.value])
-
-                        # alert the user if no pub id found
                         if pub_id == '':
                             self.logger.debug(f"No publication ID found. Source: {line[DataCols.ID_interactor_A.value]}, Object: {line[DataCols.ID_interactor_B.value]}")
 
-                        # get the uniprot A ids, alias and taxon
                         uniprot_a: str = f'{UNIPROTKB}:' + self.find_target_val(line[DataCols.ID_interactor_A.value], 'uniprotkb')
                         uniprot_alias_a: str = self.find_target_val(line[DataCols.Alias_interactor_A.value], 'uniprotkb', until='(', trim_hyphen=False)
                         taxon_a: str = f'{NCBITAXON}:' + self.find_target_val(line[DataCols.Taxid_interactor_A.value], 'taxid', only_num=True, until='(')
 
-                        # get the uniprot B ids, alias and taxon
                         uniprot_b: str = f'{UNIPROTKB}:' + self.find_target_val(line[DataCols.ID_interactor_B.value], 'uniprotkb')
                         uniprot_alias_b: str = self.find_target_val(line[DataCols.Alias_interactor_B.value], 'uniprotkb', until='(', trim_hyphen=False)
                         taxon_b: str = f'{NCBITAXON}:' + self.find_target_val(line[DataCols.Taxid_interactor_B.value], 'taxid', only_num=True, until='(')
@@ -174,7 +153,6 @@ class IALoader(SourceDataLoader):
                             uniprot_alias_a, uniprot_alias_b = uniprot_alias_b, uniprot_alias_a
                             taxon_a, taxon_b = taxon_b, taxon_a
 
-                        # get the interaction detection method
                         detection_method: str = self.find_detection_method(line[DataCols.Interaction_detection_method.value])
 
                         # keep the first name and taxon seen for each protein, and a node for each taxon
@@ -189,11 +167,9 @@ class IALoader(SourceDataLoader):
                         taxon_pairs.add((uniprot_a, taxon_a))
                         taxon_pairs.add((uniprot_b, taxon_b))
 
-                        # output a status indicator
                         if record_counter % 250000 == 0:
                             self.logger.debug(f'Completed {record_counter} interactions.')
                     else:
-                        # increment the counter
                         skipped_record_counter += 1
 
         self.final_node_list.extend(nodes.values())
@@ -224,13 +200,10 @@ class IALoader(SourceDataLoader):
 
         self.logger.debug(f'Processing completed. {record_counter} total interactions processed.')
 
-        # load up the metadata
         load_metadata: dict = {
             'num_source_lines': record_counter,
             'unusable_source_lines': skipped_record_counter
         }
-
-        # return to the caller
         return load_metadata
 
     def get_publication_id(self, publications: str) -> str:
