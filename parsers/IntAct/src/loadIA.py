@@ -5,6 +5,7 @@ import re
 from io import TextIOWrapper
 from csv import reader
 from collections import defaultdict
+from itertools import takewhile
 from zipfile import ZipFile
 
 from orion.biolink_constants import *
@@ -140,9 +141,6 @@ class IALoader(SourceDataLoader):
                 # create a csv parser
                 lines = reader(TextIOWrapper(fp, "utf-8"), delimiter='\t')
 
-                # init the interaction counter
-                interaction_counter: int = 0
-
                 # while there are lines in the csv file
                 for line in lines:
                     # did we get something usable back
@@ -152,41 +150,8 @@ class IALoader(SourceDataLoader):
                         # increment the counter
                         record_counter += 1
 
-                        # increment the interaction counter
-                        interaction_counter += 1
-
-                        # init the publication id
-                        pub_id: str = ''
-
-                        # is there a pubmed id
-                        if line[DataCols.Publication_Identifier.value].find('pubmed') >= 0:
-                            # get the publication identifier
-                            pub_id = self.find_target_val(line[DataCols.Publication_Identifier.value], 'pubmed', only_num=True)
-
-                            # did we get a pubmed id
-                            if not pub_id == '':
-                                # convert it into a curie
-                                pub_id = 'PMID:' + pub_id
-
-                        # is there an IMEX id
-                        if pub_id == '' and line[DataCols.Publication_Identifier.value].find('imex') >= 0:
-                            # get the imex id
-                            pub_id = self.find_target_val(line[DataCols.Publication_Identifier.value], 'imex', trim_hyphen=False)
-
-                            # did we get a imex id
-                            if not pub_id == '':
-                                # imex ids come back in the form IM-####. convert it into a curie
-                                pub_id = pub_id.replace('-', ':')
-
-                        # is there a doi id
-                        if pub_id == '' and line[DataCols.Publication_Identifier.value].find('doi') >= 0:
-                            # try to find the doi curie
-                            pub_id = self.find_target_val(line[DataCols.Publication_Identifier.value], 'doi', regex=r'^10\.\d{4,9}/[-._;()/:a-zA-Z0-9]+$', trim_hyphen=False)
-
-                            # did we get a doi id
-                            if not pub_id == '':
-                                # convert it to a curie
-                                pub_id = 'DOI:' + pub_id
+                        # get the publication id
+                        pub_id: str = self.get_publication_id(line[DataCols.Publication_Identifier.value])
 
                         # alert the user if no pub id found
                         if pub_id == '':
@@ -225,8 +190,8 @@ class IALoader(SourceDataLoader):
                         taxon_pairs.add((uniprot_b, taxon_b))
 
                         # output a status indicator
-                        if interaction_counter % 250000 == 0:
-                            self.logger.debug(f'Completed {interaction_counter} interactions.')
+                        if record_counter % 250000 == 0:
+                            self.logger.debug(f'Completed {record_counter} interactions.')
                     else:
                         # increment the counter
                         skipped_record_counter += 1
@@ -257,7 +222,7 @@ class IALoader(SourceDataLoader):
                                edgeprops=edge_props)
             self.final_edge_list.append(new_edge)
 
-        self.logger.debug(f'Processing completed. {interaction_counter} total interactions processed.')
+        self.logger.debug(f'Processing completed. {record_counter} total interactions processed.')
 
         # load up the metadata
         load_metadata: dict = {
@@ -268,29 +233,34 @@ class IALoader(SourceDataLoader):
         # return to the caller
         return load_metadata
 
+    def get_publication_id(self, publications: str) -> str:
+        """
+        Gets a publication curie from the publication identifiers of an interaction. A numeric
+        pubmed id is used first, then an imex id, then a doi.
+
+        :param publications: the publication identifiers, separated by '|'
+        :return: the publication curie or an empty string
+        """
+        pubmed_id = self.find_target_val(publications, 'pubmed', only_num=True)
+        if pubmed_id:
+            return 'PMID:' + pubmed_id
+
+        # imex ids are in the form IM-####
+        imex_id = self.find_target_val(publications, 'imex', trim_hyphen=False)
+        if imex_id:
+            return imex_id.replace('-', ':')
+
+        doi = self.find_target_val(publications, 'doi', regex=r'^10\.\d{4,9}/[-._;()/:a-zA-Z0-9]+$', trim_hyphen=False)
+        if doi:
+            return 'DOI:' + doi
+
+        return ''
+
     @staticmethod
-    def find_detection_method(element: str, until: str = '"') -> str:
-        # init the return value
-        ret_val: str = ''
+    def find_detection_method(element: str) -> str:
+        # the method id is quoted, as in psi-mi:"MI:0018"(two hybrid)
+        return element.split(':"')[1].partition('"')[0]
 
-        # split the element into an array
-        vals: list = element.split(':"')
-
-        # get the pubmed id (aka experiment id)
-        found_val: str = vals[1]
-
-        # only return the initial number portion of the value
-        for c in found_val:
-            # is it the end character
-            if c != until:
-                ret_val += c
-            # else do not continue if the end character is found
-            else:
-                break
-
-        return ret_val
-
-    # @staticmethod
     def find_target_val(self, element: str, target: str, only_num: bool = False, until: str = '', regex: str = '', trim_hyphen=True) -> str:
         """
         This method gets the value in an element that has IDs separated by '|' and the name/value
@@ -301,70 +271,29 @@ class IALoader(SourceDataLoader):
         :param only_num: flag to indicate to return the initial number portion of the value
         :param until: save everything in the value until the character is found
         :param regex: use this regular expression to validate the value
-        :param trim_hyphen: do not split the return on a hyphen
+        :param trim_hyphen: split the return on a hyphen and keep the first part
         :return: the found value or an empty string
         """
+        # find the first value with the target name
+        val = next((val for val in element.split('|') if val.startswith(target)), None)
+        if val is None:
+            return ''
 
-        # init the return value
-        ret_val: str = ''
+        found_val: str = val.split(':')[1]
 
-        # split the element into an array
-        vals: list = element.split('|')
+        if only_num:
+            ret_val = ''.join(takewhile(str.isnumeric, found_val))
+        elif regex:
+            # validate everything after the name, without the quotes
+            found_val = val.partition(':')[2].replace('"', '')
+            if re.match(regex, found_val):
+                ret_val = found_val
+            else:
+                self.logger.error(f'regex failure: value: {val}')
+                ret_val = ''
+        elif until:
+            ret_val = found_val.partition(until)[0]
+        else:
+            ret_val = found_val
 
-        # find the target column
-        for val in vals:
-            # did we find the target value
-            if val.startswith(target):
-                # get the value (aka experiment id)
-                found_val: str = val.split(':')[1]
-
-                # are we looking for integers only
-                if only_num is True:
-                    # only return the initial number portion of the value
-                    for c in found_val:
-                        # is it numeric
-                        if c.isnumeric():
-                            ret_val += c
-                        # else do not continue if non-numeric is found
-                        else:
-                            break
-                            # use a regex if passed in
-                elif regex != '':
-                    # grab everything after the prefix
-                    found_val = val[val.find(':') + 1:]
-
-                    # remove any invalid characters
-                    found_val = found_val.replace('"', '')
-
-                    # try to get a match
-                    match = re.match(regex, found_val)
-
-                    # if a match was found
-                    if match:
-                        ret_val = match.string
-                    else:
-                        self.logger.error(f'regex failure: value: {val}')
-                # keep all characters until the stop value is hit
-                elif until != '':
-                    # only return the initial number portion of the value
-                    for c in found_val:
-                        # is it the character indicating end of capture
-                        if c != until:
-                            ret_val += c
-                        # else do not continue if end character is found
-                        else:
-                            break
-                # return it all
-                else:
-                    ret_val = found_val
-
-                # no need to continue as it was found
-                break
-
-        # are we to retain the hyphen or not
-        if trim_hyphen:
-            # split the string on the hyphen and take the first value
-            ret_val = ret_val.split('-')[0]
-
-        # return the value to the caller
-        return ret_val
+        return ret_val.split('-')[0] if trim_hyphen else ret_val
