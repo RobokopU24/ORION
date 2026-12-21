@@ -178,8 +178,8 @@ class IALoader(SourceDataLoader):
         for (pub_id, subject_id, object_id), methods in sorted(detection_methods.items()):
             edge_props = {PUBLICATIONS: [pub_id] if pub_id else [],
                           "detection_method": "|".join(sorted(methods)),
-                          KNOWLEDGE_LEVEL: NOT_PROVIDED,
-                          AGENT_TYPE: NOT_PROVIDED}
+                          KNOWLEDGE_LEVEL: KNOWLEDGE_ASSERTION,
+                          AGENT_TYPE: MANUAL_AGENT}
             new_edge = kgxedge(subject_id,
                                object_id,
                                predicate="RO:0002436",
@@ -189,8 +189,8 @@ class IALoader(SourceDataLoader):
 
         # write one taxon edge for each distinct pair of protein and taxon
         for protein_id, taxon_id in sorted(taxon_pairs):
-            edge_props = {KNOWLEDGE_LEVEL: NOT_PROVIDED,
-                          AGENT_TYPE: NOT_PROVIDED}
+            edge_props = {KNOWLEDGE_LEVEL: KNOWLEDGE_ASSERTION,
+                          AGENT_TYPE: MANUAL_AGENT}
             new_edge = kgxedge(protein_id,
                                taxon_id,
                                predicate="RO:0002162",
