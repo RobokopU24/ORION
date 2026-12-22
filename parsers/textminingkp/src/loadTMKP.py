@@ -185,15 +185,13 @@ class TMKPLoader(SourceDataLoader):
             cleanup_file(family, 'repaired') for family in SENTENCE_FILTER_FAMILIES.values()]
         for edge_file_name in edge_files:
             repaired = edge_file_name != self.edge_file_name
-            with GzipFile(os.path.join(self.data_path, edge_file_name), 'rb') as zf:
-                for bytesline in zf:
-                    line = bytesline.decode('utf-8').strip().split('\t')
-                    if not repaired:
-                        if self.test_mode and self.counts['num_source_lines'] >= 20000:
-                            break
-                        self.counts['num_source_lines'] += 1
-                    if self.parse_line(line) and repaired:
-                        self.counts['repaired_edges_added_by_cleanup'] += 1
+            for line in read_gzip_rows(os.path.join(self.data_path, edge_file_name)):
+                if not repaired:
+                    if self.test_mode and self.counts['num_source_lines'] >= 20000:
+                        break
+                    self.counts['num_source_lines'] += 1
+                if self.parse_line(line) and repaired:
+                    self.counts['repaired_edges_added_by_cleanup'] += 1
 
         return self.counts
 

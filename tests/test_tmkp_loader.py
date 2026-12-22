@@ -59,6 +59,10 @@ def loaded(tmp_path):
         edge_row('CHEBI:7', TREATS, 'MONDO:7', 'cd-1', CHEM_DISEASE),
         edge_row('CHEBI:8', 'biolink:contributes_to', 'MONDO:8', 'cd-2', CHEM_DISEASE, '',
                  (('tmkp:keep', 'supports', 'PMID:20'), ('tmkp:prune', 'does not', 'PMID:21'))),
+        # rows missing a subject, object or predicate are skipped
+        edge_row('', TREATS, 'MONDO:3', 'no-subject', CHEM_DISEASE),
+        edge_row('CHEBI:4', TREATS, '', 'no-object', CHEM_DISEASE),
+        edge_row('CHEBI:5', '', 'MONDO:5', 'no-predicate', CHEM_DISEASE),
     ])
     write_gz(data / TREATS_DROPPED_FILE, ['treats-dropped'])
     write_gz(data / cleanup_file('chem_gene', 'dropped_edges'), ['chem-1\tincreased'])
@@ -85,7 +89,8 @@ def test_cleanup_counts(loaded):
     assert metadata['sentence_filtered_edges_dropped_by_cleanup'] == 2
     assert metadata['sentences_pruned_by_cleanup'] == 2
     assert metadata['repaired_edges_added_by_cleanup'] == 2
-    assert metadata['num_source_lines'] == 9
+    assert metadata['num_source_lines'] == 12
+    assert metadata['unusable_source_lines'] == 3
     assert metadata['source_edges'] == 8
     assert len(edges) == 8
 
